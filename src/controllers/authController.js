@@ -136,6 +136,9 @@ const register = async (req, res, next) => {
         message: 'Name, email, password, and branch are required.',
       });
     }
+    if (phone !== undefined && phone !== null && typeof phone !== 'string') {
+      return res.status(400).json({ success: false, message: 'Phone number must be text.' });
+    }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
       return res.status(400).json({ success: false, message: 'Enter a valid email address.' });
     }
@@ -144,6 +147,14 @@ const register = async (req, res, next) => {
         success: false,
         message: 'Password must be at least 6 characters.',
       });
+    }
+    if (normalizedPhone) {
+      if (!/^\d{10}$/.test(normalizedPhone)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Enter a valid 10-digit mobile number.',
+        });
+      }
     }
     if (!mongoose.isValidObjectId(branchId)) {
       return res.status(400).json({ success: false, message: 'Select a valid branch.' });
