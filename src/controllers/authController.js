@@ -1,6 +1,9 @@
 const jwt = require('jsonwebtoken');
+const mongoose = require('mongoose');
 const User = require('../models/User');
-const { ROLE_LABELS, getEffectivePermissions } = require('../constants/roles');
+const Organization = require('../models/Organization');
+const Branch = require('../models/Branch');
+const { ROLES, ROLE_LABELS, getEffectivePermissions } = require('../constants/roles');
 const { logAudit } = require('../utils/auditLogger');
 
 const signToken = (user) => {
@@ -83,6 +86,123 @@ const login = async (req, res, next) => {
       user: formatUserResponse(user),
     });
   } catch (error) {
+    next(error);
+  }
+};
+
+const getRegistrationOptions = async (_req, res, next) => {
+  try {
+    const organization = await Organization.findOne({ code: 'MYCONN', isActive: true }).select('_id');
+    if (!organization) {
+      return res.status(503).json({
+        success: false,
+        message: 'Registration is unavailable because the organization has not been set up.',
+      });
+    }
+
+    const branches = await Branch.find({
+      organizationId: organization._id,
+      isActive: true,
+    })
+      .select('_id name code city')
+      .sort({ name: 1 });
+
+    if (branches.length === 0) {
+      return res.status(503).json({
+        success: false,
+        message: 'Registration is unavailable because there are no active branches.',
+      });
+    }
+
+    res.json({
+      success: true,
+      branches: branches.map(({ _id, name, code, city }) => ({ _id, name, code, city })),
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+const register = async (req, res, next) => {
+  try {
+    const { name, email, password, phone, branchId } = req.body || {};
+    const normalizedName = typeof name === 'string' ? name.trim() : '';
+    const normalizedEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+    const normalizedPhone = typeof phone === 'string' ? phone.trim() : '';
+
+    if (!normalizedName || !normalizedEmail || !password || !branchId) {
+      return res.status(400).json({
+        success: false,
+        message: 'Name, email, password, and branch are required.',
+      });
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+      return res.status(400).json({ success: false, message: 'Enter a valid email address.' });
+    }
+    if (typeof password !== 'string' || password.length < 6) {
+      return res.status(400).json({
+        success: false,
+        message: 'Password must be at least 6 characters.',
+      });
+    }
+    if (!mongoose.isValidObjectId(branchId)) {
+      return res.status(400).json({ success: false, message: 'Select a valid branch.' });
+    }
+
+    const organization = await Organization.findOne({ code: 'MYCONN', isActive: true });
+    if (!organization) {
+      return res.status(503).json({
+        success: false,
+        message: 'Registration is unavailable because the organization has not been set up.',
+      });
+    }
+
+    const branch = await Branch.findOne({
+      _id: branchId,
+      organizationId: organization._id,
+      isActive: true,
+    });
+    if (!branch) {
+      return res.status(400).json({ success: false, message: 'Select an active branch.' });
+    }
+
+    if (await User.findOne({ email: normalizedEmail })) {
+      return res.status(409).json({ success: false, message: 'An account with this email already exists.' });
+    }
+
+    const user = await User.create({
+      organizationId: organization._id,
+      branchId: branch._id,
+      name: normalizedName,
+      email: normalizedEmail,
+      password,
+      phone: normalizedPhone,
+      role: ROLES.EMPLOYEE,
+    });
+
+    await user.populate([
+      { path: 'organizationId', select: 'name code isActive' },
+      { path: 'branchId', select: 'name code city extensionPrefix isActive' },
+    ]);
+
+    const token = signToken(user);
+    await logAudit({
+      req,
+      actor: user,
+      action: 'USER_REGISTERED',
+      resource: 'User',
+      resourceId: user._id,
+    });
+
+    res.status(201).json({
+      success: true,
+      token,
+      user: formatUserResponse(user),
+    });
+  } catch (error) {
+    if (error.code === 11000) {
+      return res.status(409).json({ success: false, message: 'An account with this email already exists.' });
+    }
     next(error);
   }
 };
@@ -182,6 +302,8 @@ const getDemoUsers = async (_req, res, next) => {
 
 module.exports = {
   login,
+  getRegistrationOptions,
+  register,
   getMe,
   logout,
   changePassword,
